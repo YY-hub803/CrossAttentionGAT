@@ -1,0 +1,161 @@
+{
+  "model_dir": "F:\\Big Paper\\Modeling/OutPut\\C2WGATModel_B8_H64_L12_NL1_NH2_lr0.0010_c2wattn_notemporal_flux_single_yearblock_bs24",
+  "attribution": "Integrated Gradients (zero baseline = train-mean in normalized space)",
+  "alpha_rule": "midpoint",
+  "steps": 32,
+  "period": "test years 2003/2008/2013/2018/2022 (60 months)",
+  "n_valid_output_sites": 112,
+  "mask": "low-flow mask (112 valid stations); all nodes kept in graph",
+  "baseline": 0.0,
+  "feature_order": {
+    "water": [
+      "ATTR_dis_m3_pmn",
+      "ATTR_ele_mt_smn",
+      "ATTR_ero_kh_sav",
+      "ATTR_lkv_mc_usu",
+      "ATTR_pet_mm_syr",
+      "ATTR_run_mm_syr",
+      "ATTR_sgr_dk_sav",
+      "ATTR_soc_th_sav",
+      "ATTR_swc_pc_syr",
+      "SOIL_SAND",
+      "SOIL_TOTAL_N",
+      "SOIL_REF_BULK",
+      "AN",
+      "DO",
+      "CODMn",
+      "EC",
+      "pH",
+      "Tur",
+      "PET",
+      "RO"
+    ],
+    "city": [
+      "ALP",
+      "ISA",
+      "FERT",
+      "AGRI",
+      "GDP1",
+      "GDP2",
+      "GDP3"
+    ]
+  },
+  "category_map": {
+    "static_hydro": {
+      "label": "静态-水文/流量",
+      "variables": [
+        "ATTR_dis_m3_pmn",
+        "ATTR_lkv_mc_usu",
+        "ATTR_run_mm_syr"
+      ]
+    },
+    "static_soil": {
+      "label": "静态-土壤（含侵蚀）",
+      "variables": [
+        "ATTR_soc_th_sav",
+        "ATTR_swc_pc_syr",
+        "SOIL_SAND",
+        "SOIL_TOTAL_N",
+        "SOIL_REF_BULK",
+        "ATTR_ero_kh_sav"
+      ]
+    },
+    "static_terrain": {
+      "label": "静态-地形",
+      "variables": [
+        "ATTR_ele_mt_smn",
+        "ATTR_sgr_dk_sav"
+      ]
+    },
+    "static_climate": {
+      "label": "静态-气候（PET）",
+      "variables": [
+        "ATTR_pet_mm_syr"
+      ]
+    },
+    "dyn_wq": {
+      "label": "动态-水质现状",
+      "variables": [
+        "AN",
+        "DO",
+        "CODMn",
+        "EC",
+        "pH",
+        "Tur"
+      ]
+    },
+    "dyn_met": {
+      "label": "动态-气象水文",
+      "variables": [
+        "PET",
+        "RO"
+      ]
+    },
+    "city_socio": {
+      "label": "城市-社会经济（7 维）",
+      "variables": [
+        "ALP",
+        "ISA",
+        "FERT",
+        "AGRI",
+        "GDP1",
+        "GDP2",
+        "GDP3"
+      ]
+    }
+  },
+  "global_category_share_pct": {
+    "dyn_wq": 28.2099,
+    "city_socio": 20.6741,
+    "static_hydro": 15.6695,
+    "dyn_met": 13.9916,
+    "static_soil": 11.7092,
+    "static_climate": 5.4602,
+    "static_terrain": 4.2856
+  },
+  "global_category_share_pct_total_coord": {
+    "dyn_wq": 30.7413,
+    "city_socio": 13.5557,
+    "static_hydro": 17.0756,
+    "dyn_met": 15.2471,
+    "static_soil": 12.7599,
+    "static_climate": 5.9501,
+    "static_terrain": 4.6702
+  },
+  "global_scope_share_pct": {
+    "own_station": 67.3307,
+    "upstream_water": 18.9117,
+    "city_socio": 13.7577
+  },
+  "per_site_mean_category_share_pct": {
+    "static_hydro": 16.9182,
+    "static_soil": 13.019,
+    "static_terrain": 4.3275,
+    "static_climate": 5.9914,
+    "dyn_wq": 30.8274,
+    "dyn_met": 15.1991,
+    "city_socio": 13.7175
+  },
+  "per_site_median_category_share_pct": {
+    "static_hydro": 15.6226,
+    "static_soil": 12.1834,
+    "static_terrain": 3.5069,
+    "static_climate": 5.1921,
+    "dyn_wq": 31.2093,
+    "dyn_met": 15.1216,
+    "city_socio": 13.193
+  },
+  "per_site_dominant_category_counts": {
+    "dyn_wq": 99,
+    "static_hydro": 9,
+    "static_climate": 2,
+    "static_soil": 1,
+    "city_socio": 1
+  },
+  "per_site_mean_scope_pct": {
+    "own_water_pct": 66.9561,
+    "upstream_water_pct": 19.3263,
+    "city_socio_pct": 13.7175
+  },
+  "runtime_min": 6.04
+}

@@ -1,0 +1,154 @@
+# ==================== 路径配置 ====================
+base_dir: F:\Big Paper\Modeling
+
+# 数据目录
+data_dirs:
+  wq: ${base_dir}/data/WQ_DATA
+  se: ${base_dir}/data/SE_DATA
+  info: ${base_dir}/data/info_data
+  ea: ${base_dir}/data/EA_data
+
+# 输出目录
+output_dir: ${base_dir}/OutPut
+
+# ==================== 水质节点输入（water）====================
+wq_x:
+  AN: ${data_dirs.wq}/input_X_AN.csv
+  DO: ${data_dirs.wq}/input_X_DO.csv
+  CODMn: ${data_dirs.wq}/input_X_CODMn.csv
+  EC: ${data_dirs.wq}/input_X_EC.csv
+  pH: ${data_dirs.wq}/input_X_pH.csv
+  Tur: ${data_dirs.wq}/input_X_Tur.csv
+  PET: ${data_dirs.wq}/input_X_PET.csv
+  RO: ${data_dirs.wq}/input_X_RO.csv
+
+# 静态输入：每个文件 shape = [河段数, 特征数]，多文件按列拼接后沿时间轴广播
+ws_x:
+  attr: ${data_dirs.wq}/input_X_ATTR.csv
+  soil: ${data_dirs.wq}/input_X_SOIL.csv
+
+# 预测目标
+wq_y:
+  TN_FLUX: ${data_dirs.wq}/input_Y_TN_FLUX.csv   # 单目标：仅通量
+
+# 本轮：目标就是通量，让模型直接输出通量（不再由 浓度×流量 构造）
+# 目标为通量时排除 DIS（否则通量 = 浓度×流量，等于把答案的一半直接给模型）
+
+input_exclude: []      # DIS 不作为输入特征
+
+# DIS 文件（新数据）：仅用于计算低流量掩码（通量通道），不进入模型输入
+mask_q_file: ${data_dirs.wq}/input_X_DIS.csv
+static_exclude: []
+
+
+# 目标标准化：固定为全局（所有站点 × 训练时段共用一组统计量；已移除逐站点方案）
+
+# 标准化统计量的计算范围：train = 只用训练年份（避免泄漏）
+norm_scope: train
+
+# 目标变换：log10(v + target_eps) 后再标准化
+target_transform: log10
+target_eps: 0.01
+
+# 输入里做 log10 变换的动态特征
+log10_inputs: [AN, EC, Tur, RO]
+
+# 时间特征：year = 归一化年份（趋势），month_cycle = 月份 sin/cos（季节）
+# 对应论文里的 timestamp 隐变量，用来表征管理措施等不可观测的时变因素
+time_features: []              # 回到 dual_pruned_ea 基线：不开任何时间特征（t_year / 月份周期均关）
+
+# 目标滞后项作为输入，可按目标分别指定：
+#   标量（如 1）表示所有目标都加同阶滞后；字典则逐目标配置，缺省为 0。
+# 当前：不加任何滞后（真预测口径）
+target_lag: {}                # 本轮不加任何 lag
+
+# 前期累积特征（替代历史浓度的记忆）：对水/能量通量做 w 个月滑动累积
+# 例：[3, 6, 12] 表示近 3/6/12 个月的累积降水量、累积径流、累积流量
+rolling_windows: []
+rolling_vars: []
+
+
+# 多任务一致性约束权重：惩罚 log10(通量) 与 log10(浓度)+log10(流量) 的偏离
+consistency_weight: 0.1
+
+# 站点嵌入：把静态属性（34 维）先过一个小 MLP 压成 static_embed_dim 维再映射到 hidden，
+# 0 = 关闭（退回原样拼接）。用属性而非站点 ID，可外推到无观测站点。
+static_embed_dim: 16
+
+# 通量是否由 浓度 × 流量 物理构造：true 时模型只输出浓度（1 维），
+# 通量在评估端用 C×Q 算出来，天然一致、省一半输出与监督
+flux_from_conc: false
+
+# 低流量节点（河网内部、GIOFAS 提取不出流量）：训练期年均流量低于该值的节点不参与 loss 与指标计算（仍作为图节点参与消息传递）
+low_flow_threshold: 10.0
+
+# 逐站点输出仿射校正（scale/bias，标准化空间逐站逐通道；默认关）
+site_calibration: true
+
+# 损失/评估掩码：这些目标不使用低流量掩码，118 站全部参与（浓度观测与流量无关）
+loss_unmask_targets: [TN]
+
+# ==================== 城市节点输入（city, 社会经济）====================
+# 社会经济数据现已全部为时间序列：shape = [时间步, 城市数]
+se_x:
+  ALP: ${data_dirs.se}/input_C_ALP.csv
+  ISA: ${data_dirs.se}/input_C_ISA.csv
+  FERT: ${data_dirs.se}/input_C_FERT.csv
+  AGRI: ${data_dirs.se}/input_C_AGRI.csv
+  GDP1: ${data_dirs.se}/input_C_GDP1.csv
+  GDP2: ${data_dirs.se}/input_C_GDP2.csv
+  GDP3: ${data_dirs.se}/input_C_GDP3.csv
+
+# ==================== 边特征（静态，预留）====================
+# use_edge_attr = false: 只加载并校验边特征，不送进模型（模型侧拿到占位常量）
+# 后续要做边感知训练时，把 use_edge_attr 改成 true 即可，加载代码无需再动
+# edge_type 顺序为 [源节点类型, 关系名, 目标节点类型]
+ea_config:
+  use_edge_attr: true    # 本轮打开 city->water 的静态边特征（Pct 权重进入 HGT 注意力）
+  static_edge_features:
+    - edge_type: [water, flows_to, water]
+      path: null                     # 暂无河段间静态边特征文件，留空
+      columns: null
+    - edge_type: [city, impact, water]
+      path: ${data_dirs.ea}/input_E_city2water_weight.csv
+      columns: [Pct]
+
+# ==================== 图结构信息 ====================
+info_config:
+  city_to_water: ${data_dirs.info}/city2water.csv
+  water_to_water: ${data_dirs.info}/water2water.csv
+  city_to_city: null                 # 暂无城市间边文件
+  water_points: ${data_dirs.info}/waterPoints.csv
+  city_points: ${data_dirs.info}/cityPoints.csv
+  Date_Range: null                   # 若无日期文件，则按 time_config 生成
+
+# ==================== 时间轴 ====================
+# 2000-01 ~ 2023-12 逐月，共 288 步，与数据行数一致
+time_config:
+  start: '2000-01-01'
+  end: '2023-12-01'
+  freq: MS
+
+# ==================== 数据划分 ====================
+# year_block（固定口径）：以完整自然年为不可分割块，间隔年份抽做测试/验证，其余年份训练；
+#              训练片段只在年内滑窗（block_len=12），评估按整年分块冷启动
+#              避免滑窗重叠泄漏与月度自相关造成的虚高
+test_years: [2003, 2008, 2013, 2018, 2022]   # 5 年 = 60 个月（间隔 4~5 年）
+val_years: [2005, 2011, 2016]                # 3 年 = 36 个月；其余 16 年 = 192 个月训练
+
+# ==================== 训练配置 ====================
+train_config:
+  train: true
+  seed: 42
+  model: C2WGATModel
+  epochs: 260
+  hidden: 64
+  num_heads: 2
+  num_layers: 1
+  dropout: 0.05
+  loss_fun: MaskedRMSE
+  lr: 0.0005
+  weights: True
+  steps_per_epoch: 32
+  gat_layers: 3
+  tag: FLUX
