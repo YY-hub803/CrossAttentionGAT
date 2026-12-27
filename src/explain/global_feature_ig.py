@@ -1,4 +1,4 @@
-"""全局特征贡献占比与 IG 蜂群组合图。
+"""全局特征贡献占比与 IG 蜂群叠加图。
 
 python -m src.explain.global_feature_ig --target TN
 python -m src.explain.global_feature_ig --target TN_FLUX
@@ -144,7 +144,7 @@ def compute_global_ig(model, dataset, valid_indices, target_var_idx, n_steps, de
 
 
 def main():
-    parser = argparse.ArgumentParser(description="C2WGATModel 全局特征贡献占比与 IG 蜂群组合图")
+    parser = argparse.ArgumentParser(description="C2WGATModel 全局特征贡献占比与 IG 蜂群叠加图")
     parser.add_argument('--target', choices=['TN', 'TN_FLUX'], default=TARGET_VARIABLE)
     parser.add_argument('--steps', type=int, default=N_STEPS, help='IG 积分步数，默认 %(default)s')
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')

@@ -1,4 +1,4 @@
-"""将全局贡献占比与 IG 蜂群图绘在共享纵轴的两个面板上，可从 NPZ 单独重绘。"""
+"""将全局贡献占比与 IG 蜂群图叠加在同一绘图区，可从 NPZ 单独重绘。"""
 import argparse
 from pathlib import Path
 
@@ -11,7 +11,6 @@ from matplotlib import font_manager, patheffects
 from matplotlib.text import Text
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator
 
 
@@ -19,12 +18,12 @@ from matplotlib.ticker import MaxNLocator
 WATER_QUALITY = {'AN', 'DO', 'CODMn', 'EC', 'pH', 'Tur'}
 HYDROMET = {'PET', 'RO'}
 GROUPS = {
-    '内源': ('内源 · 动态水质', '#356995'),
-    '自然因素': ('外源 · 自然因素', '#178475'),
-    '人为因素': ('外源 · 人为因素', '#D17A32'),
+    '内源': ('内源 · 动态水质', '#345C94', 'o'),
+    '自然因素': ('外源 · 自然因素', '#188276', 's'),
+    '人为因素': ('外源 · 人为因素', '#C97224', '^'),
 }
-VALUE_CMAP = LinearSegmentedColormap.from_list('feature_value', ['#0079D7', '#8844AB', '#E90057'])
-INK = '#1B2C3B'
+VALUE_CMAP = LinearSegmentedColormap.from_list('feature_value', ['#0087D9', '#6457B3', '#D90060'])
+INK = '#191F26'
 CJK_FONTS = ['Microsoft YaHei', 'SimHei', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans CJK JP',
              'Source Han Sans SC', 'WenQuanYi Zen Hei', 'SimSun']
 AVAILABLE = {f.name for f in font_manager.fontManager.ttflist}
@@ -84,42 +83,48 @@ def swarm_offsets(x):
     return offsets
 
 
-def plot_share(ax, ranking, y):
-    """条形与数值列分开排版，两种模型的占比轴均从 0 到 16%，超出时自动扩展。"""
+def plot_share(ax, ranking, y, zh):
+    """背景层。占比从左边界的 0% 开始，数值按顶部横轴读取。"""
     share = ranking['share_pct'].to_numpy()
-    colors = [GROUPS[g][1] for g in ranking['group']]
-    ax.barh(y, share, height=0.59, color=colors, linewidth=0)
-    ax.set_xlim(0, max(16, 4 * np.ceil(share.max() / 4)))
-    ax.xaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
-    ax.grid(axis='x', color='#DFE5EA', linewidth=0.45)
-    ax.spines['left'].set_visible(True)
+    ax.barh(y, share, height=0.70, color='#BCE0F8', linewidth=0)
+    ax.set_xlim(0, max(16, 2 * np.ceil(share.max() / 2)))
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=8, integer=True))
+    ax.xaxis.tick_top()
+    ax.xaxis.set_label_position('top')
+    ax.set_xlabel('全局特征贡献占比（%）' if zh else 'Global feature importance (%)', labelpad=6)
+    ax.spines[['bottom', 'right']].set_visible(False)
+    ax.spines['left'].set_color('#B0B8BF')
     ax.set_yticks(y, ranking['feature'])
-    ax.tick_params(axis='y', length=0, pad=4, labelsize=7.4, colors=INK)
+    ax.tick_params(axis='y', length=0, pad=12, labelsize=8.8)
 
-    # x 使用面板相对坐标，y 使用左右面板共用的特征下标。
-    for i, pct in zip(y, share):
-        ax.text(1.275, i, f'{pct:.2f}%', transform=ax.get_yaxis_transform(),
-                va='center', ha='right', color=INK, fontsize=7.1)
+    # 特征来源用轴外符号表示，避免与蜂群点的连续色标混用。
+    for group, (_, color, marker) in GROUPS.items():
+        selected = ranking['group'].to_numpy() == group
+        ax.scatter(np.full(selected.sum(), -0.018), y[selected], s=12, marker=marker,
+                   color=color, linewidths=0, transform=ax.get_yaxis_transform(), clip_on=False)
 
 
-def plot_swarm(ax, ranking, points, y, linear):
-    """每个输入节点、月份各一个点。位置、颜色和特征始终同步。"""
+def plot_swarm(ax, ranking, points, y, linear, zh):
+    """前景层。只沿纵向堆叠，所有点按原始有符号 IG 定位。"""
     max_abs = max(float(np.max(np.abs(ig))) for _, ig in points.values())
-    limit = max(6, max_abs * 1.06)
-    if not linear:
-        # 使用相同的刻度展示两种模型，保留所有点并展开零附近的密集区域。
-        ax.set_xscale('asinh', linear_width=0.1)
-        ticks = np.array([0.1, 0.5, 1, 2, 5, 10, 20, 50])
+    limit = max(5.6, max_abs * 1.05)
+    if linear:
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=12, symmetric=True, integer=True))
+        xlabel = '有符号 IG 值' if zh else 'Signed IG value'
+    else:
+        ax.set_xscale('asinh', linear_width=0.25)
+        ticks = np.array([0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50])
         ticks = ticks[ticks <= limit]
         ticks = np.r_[-ticks[::-1], 0, ticks]
         ax.set_xticks(ticks, [f'{v:g}'.replace('-', '−') for v in ticks])
         ax.minorticks_off()
-    else:
-        ax.xaxis.set_major_locator(MaxNLocator(nbins=6, symmetric=True))
+        xlabel = '有符号 IG 值（反双曲正弦刻度）' if zh else 'Signed IG value (asinh scale)'
     ax.set_xlim(-limit, limit)
-    ax.tick_params(axis='y', left=False, labelleft=False)
-    ax.grid(axis='y', color='#D7DFE5', linewidth=0.46, linestyle=(0, (2, 2.4)))
-    ax.axvline(0, color='#7C8994', linewidth=0.8, zorder=1)
+    ax.xaxis.tick_bottom()
+    ax.xaxis.set_label_position('bottom')
+    ax.set_xlabel(xlabel, labelpad=6)
+    ax.spines[['top', 'left', 'right']].set_visible(False)
+    ax.axvline(0, color='#797F85', linewidth=0.7, zorder=1)
     transform = ax.xaxis.get_transform().transform
 
     rng = np.random.default_rng(42)
@@ -132,57 +137,46 @@ def plot_swarm(ax, ranking, points, y, linear):
         if high == low:
             low, high = x.min(), x.max()
         color = Normalize(low, high, clip=True)(x) if high > low else np.full(len(x), 0.5)
-        ax.scatter(ig, i + offsets, c=color, s=1.05, cmap=VALUE_CMAP, vmin=0, vmax=1,
-                   alpha=0.63, edgecolors='none', rasterized=True, zorder=2)
+        ax.scatter(ig, i + offsets, c=color, s=1.85, cmap=VALUE_CMAP, vmin=0, vmax=1,
+                   alpha=0.70, edgecolors='none', rasterized=True, zorder=2)
 
 
 def make_figure(ranking, points, target, linear=False, lang='zh'):
-    """按双栏通栏宽 180 mm 排版。只在左边绘制一次特征名。"""
+    """同一个绘图区、同一组特征行，各层使用独立横轴。"""
     zh = lang == 'zh' and CJK_FONT is not None
-    titles = {'TN': ('总氮浓度', 'TN concentration'), 'TN_FLUX': ('总氮通量', 'TN flux')}
-    title = f'{titles[target][0]}（{target}）' if zh else titles[target][1]
-    fig, (left, right) = plt.subplots(
-        1, 2, sharey=True, figsize=(180 / 25.4, (41 + 5.5 * len(ranking)) / 25.4),
-        gridspec_kw={'width_ratios': [1, 2.04], 'wspace': 0.27,
-                     'left': 0.173, 'right': 0.927, 'bottom': 0.078, 'top': 0.862})
+    fig = plt.figure(figsize=(180 / 25.4, (42 + 5.9 * len(ranking)) / 25.4))
+    share_ax = fig.add_axes([0.20, 0.115, 0.707, 0.802])
+    ig_ax = share_ax.twiny()
+    ig_ax.patch.set_visible(False)
+    ig_ax.set_zorder(share_ax.get_zorder() + 1)
     y = np.arange(len(ranking))
-    for ax in (left, right):
-        ax.spines[['top', 'right', 'left']].set_visible(False)
-        ax.set_axisbelow(True)
-        ax.tick_params(axis='x', labelsize=7, colors=INK, width=0.5, length=2.5, pad=3)
-    plot_share(left, ranking, y)
-    plot_swarm(right, ranking, points, y, linear)
-    left.set_ylim(len(y) - 0.45, -0.55)
+    for ax in (share_ax, ig_ax):
+        ax.tick_params(axis='x', labelsize=8.2, length=2.7, width=0.6, pad=3)
+        ax.spines['right'].set_visible(False)
+    share_ax.set_axisbelow(True)
+    share_ax.grid(axis='y', color='#E2E7EB', linewidth=0.38, linestyle=(0, (2, 2)))
+    plot_share(share_ax, ranking, y, zh)
+    plot_swarm(ig_ax, ranking, points, y, linear, zh)
+    share_ax.set_ylim(len(y) - 0.20, -0.80)
 
-    left.set_title('(a)  全局特征排序' if zh else '(a)  Global feature ranking',
-                   loc='left', fontweight='bold', pad=7)
-    right.set_title('(b)  特征贡献分布' if zh else '(b)  Feature attribution distribution',
-                    loc='left', fontweight='bold', pad=7)
-    left.set_xlabel('特征贡献占比（%）' if zh else 'Contribution share (%)', labelpad=6)
-    if zh:
-        xlabel = '有符号 IG 值（线性刻度）' if linear else '有符号 IG 值（反双曲正弦刻度）'
-    else:
-        xlabel = 'Signed IG (linear)' if linear else 'Signed IG (asinh scale)'
-    right.set_xlabel(xlabel, labelpad=6)
-
-    # 顶栏只说明模型及条形颜色。点的颜色单独使用连续色标。
-    fig.text(0.024, 0.958, title, va='center', fontsize=11, fontweight='bold')
-    english = ['Internal · Water quality', 'External · Natural', 'External · Human']
-    handles = [Patch(label=name if zh else en, color=color, linewidth=0)
-               for (name, color), en in zip(GROUPS.values(), english)]
-    fig.legend(handles=handles, loc='center right', bbox_to_anchor=(0.978, 0.958),
-               ncol=3, fontsize=7.5, frameon=False, handlelength=1.35, handleheight=0.87,
-               handletextpad=0.55, columnspacing=1.8, borderaxespad=0)
-    fig.add_artist(Line2D([0.024, 0.976], [0.924, 0.924], transform=fig.transFigure,
-                          color='#B8C3CC', linewidth=0.6))
-
-    cax = fig.add_axes([0.949, 0.303, 0.009, 0.334])
+    # 模型名置于特征列上方，色标只表示同一特征内的输入值高低。
+    share_ax.text(-0.035, 1.038, target, transform=share_ax.transAxes, ha='right',
+                  va='bottom', fontsize=10.5, fontweight='bold')
+    cax = fig.add_axes([0.937, 0.115, 0.007, 0.802])
     bar = fig.colorbar(plt.cm.ScalarMappable(norm=Normalize(0, 1), cmap=VALUE_CMAP), cax=cax)
     bar.outline.set_visible(False)
-    bar.set_ticks([])
-    cax.text(0.5, 1.032, '高' if zh else 'High', transform=cax.transAxes, ha='center', va='bottom')
-    cax.text(0.5, -0.032, '低' if zh else 'Low', transform=cax.transAxes, ha='center', va='top')
-    bar.set_label('特征值' if zh else 'Feature value', labelpad=3, fontsize=7.5)
+    bar.set_ticks([0, 1], labels=['低', '高'] if zh else ['Low', 'High'])
+    bar.ax.tick_params(length=0, pad=3, labelsize=8)
+    cax.text(4.6, 0.5, '特征值' if zh else 'Feature value', rotation=90,
+             ha='center', va='center', transform=cax.transAxes, fontsize=9.3)
+
+    english = ['Internal · Water quality', 'External · Natural', 'External · Human']
+    handles = [Line2D([], [], linestyle='none', marker=marker, color=color, markeredgewidth=0,
+                      markersize=4.7, label=name if zh else en)
+               for (name, color, marker), en in zip(GROUPS.values(), english)]
+    fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(0.554, 0.009),
+               ncol=3, fontsize=8, frameon=False, handlelength=0.8, columnspacing=2,
+               handletextpad=0.45, borderaxespad=0)
     return fig
 
 
@@ -192,19 +186,19 @@ def export_figures(archive, linear=False, lang='zh'):
         target = str(data['target'])
         ranking, points = rank_features(data)
     folder = archive.parent
-    stem = f'{target}_ig_summary'
+    stem = f'{target}_ig_overlay'
     if lang == 'en':
         stem += '_en'
     if linear:
         stem += '_linear'
     ranking.to_csv(folder / f'{target}_ig_feature_ranking.csv', index=False, encoding='utf-8-sig')
 
-    latin = next((f for f in ('Arial', 'Liberation Sans') if f in AVAILABLE), 'DejaVu Sans')
+    latin = next((f for f in ('Times New Roman', 'Liberation Serif') if f in AVAILABLE), 'DejaVu Serif')
     fonts = [latin, CJK_FONT] if lang == 'zh' and CJK_FONT else [latin]
     with plt.rc_context({'font.family': fonts, 'font.size': 7.5, 'pdf.fonttype': 42,
                          'axes.labelcolor': INK, 'text.color': INK, 'axes.titlecolor': INK,
-                         'axes.labelsize': 8.3, 'axes.titlesize': 9, 'axes.linewidth': 0.55,
-                         'axes.edgecolor': '#8997A4', 'savefig.facecolor': 'white'}):
+                         'axes.labelsize': 9.2, 'axes.linewidth': 0.75,
+                         'axes.edgecolor': INK, 'savefig.facecolor': 'white'}):
         fig = make_figure(ranking, points, target, linear, lang)
         try:
             fig.savefig(folder / f'{stem}.png', dpi=600)
@@ -219,7 +213,7 @@ def export_figures(archive, linear=False, lang='zh'):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description="从 NPZ 重绘全局贡献占比与 IG 蜂群组合图")
+    parser = argparse.ArgumentParser(description="从 NPZ 重绘全局贡献占比与 IG 蜂群叠加图")
     parser.add_argument('archive', type=Path, nargs='+', help='一个或多个模型的 NPZ 文件')
     parser.add_argument('--linear', action='store_true', help='蜂群图改用线性横轴')
     parser.add_argument('--lang', choices=['zh', 'en'], default='zh', help='图中文字，默认中文')
