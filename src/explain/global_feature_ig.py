@@ -1,4 +1,4 @@
-"""全局特征贡献排序与 IG 蜂群图。
+"""全局特征贡献占比与 IG 蜂群组合图。
 
 python -m src.explain.global_feature_ig --target TN
 python -m src.explain.global_feature_ig --target TN_FLUX
@@ -144,11 +144,12 @@ def compute_global_ig(model, dataset, valid_indices, target_var_idx, n_steps, de
 
 
 def main():
-    parser = argparse.ArgumentParser(description="C2WGATModel 全局特征排序与 IG 蜂群图")
+    parser = argparse.ArgumentParser(description="C2WGATModel 全局特征贡献占比与 IG 蜂群组合图")
     parser.add_argument('--target', choices=['TN', 'TN_FLUX'], default=TARGET_VARIABLE)
     parser.add_argument('--steps', type=int, default=N_STEPS, help='IG 积分步数，默认 %(default)s')
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--linear', action='store_true', help='蜂群图改用线性横轴')
+    parser.add_argument('--lang', choices=['zh', 'en'], default='zh', help='图中文字，默认中文')
     args = parser.parse_args()
     if args.steps < 1:
         parser.error("--steps 必须为正整数")
@@ -184,7 +185,7 @@ def main():
                         water_nm=water_nm, city_nm=city_nm, valid_indices=valid_indices,
                         water_features=features['water'], city_features=features['city_dyn'],
                         static_dim=static_dim)
-    export_figures(archive, linear=args.linear)
+    export_figures(archive, linear=args.linear, lang=args.lang)
     print(f"结果目录：{result_folder}")
 
 
