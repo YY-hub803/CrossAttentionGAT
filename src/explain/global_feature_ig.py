@@ -1,24 +1,26 @@
-"""分站点 IG 分析。可直接运行，或在项目根目录执行以下命令。
+"""全局特征贡献排序与 IG 蜂群图。
 
-python -m src.explain.explain --target TN --sites 0 --plot
-python -m src.explain.explain --target TN_FLUX --mode both --steps 64
+python -m src.explain.global_feature_ig --target TN
+python -m src.explain.global_feature_ig --target TN_FLUX
 """
 import argparse
 import json
-import pickle
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
+from captum.attr import IntegratedGradients
+from torch_geometric.data import HeteroData
+from tqdm import tqdm
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from configs import ConfigLoader
-from src.explain.local_explainer import GlobalExplanation, LocalExplanation
+from src.explain.feature_plots import export_figures
 from src.models import C2WGATModel
 from src.utils.get_set_loader import HeteroDataset
 from src.utils.load_data import load_siteInfo, load_timeSeries, load_data
@@ -26,7 +28,6 @@ from src.utils.load_data import load_siteInfo, load_timeSeries, load_data
 
 # ==================== 目标变量设置（可在此切换）====================
 TARGET_VARIABLE = 'TN'          # 'TN' 浓度，'TN_FLUX' 通量
-TARGET_SITES = None             # None 为全部有效站点，也可填 [0, 1, 2]（从 0 开始）
 N_STEPS = 64                    # IG 积分步数
 
 
@@ -100,45 +101,54 @@ def load_model(cfg, dataset, static_dim, model_dir, device):
     return model.to(device).eval().requires_grad_(False)
 
 
-def save_results(explainer, name, metadata, result_folder, n_steps, plot):
-    results_node, sample_importance, result_t = explainer.explain(n_steps=n_steps)
-    feature_names = metadata['features']
-    water, city = feature_names['water'], feature_names['city_dyn']
-    groups = ['water'] if name == 'global' else ['self', 'other']
-    columns = [f'{g}_{v}' for g in groups for v in water] + [f'city_{v}' for v in city]
-    sample_importance.update(metadata, columns=columns, target_water_idx=explainer.target_water_idx,
-                             n_steps=n_steps)
+def compute_global_ig(model, dataset, valid_indices, target_var_idx, n_steps, device):
+    """逐月解释有效站点预测之和。保留每个输入节点的特征值和有符号 IG。"""
+    edges = {k: v.to(device) for k, v in dataset.edge_index_dict.items()}
+    valid = torch.as_tensor(valid_indices, dtype=torch.long, device=device)
 
-    delta = np.abs(sample_importance['convergence_delta'])
-    if not np.isfinite(delta).all():
-        raise ValueError(f"{name} 的积分误差非有限值，请检查输入和模型权重")
-    print(f"{name} | IG 完整性误差绝对值：均值 {delta.mean():.5f}，最大 {delta.max():.5f}")
-    for prefix, obj in [('results', results_node), ('importance', sample_importance),
-                        ('results_t', result_t)]:
-        with open(result_folder / f'{prefix}_{name}.pkl', 'wb') as f:
-            pickle.dump(obj, f, protocol=pickle.HIGHEST_PROTOCOL)
+    def global_forward(water, city):
+        # 每个插值点是一张完整的图。主模型逐月独立，可将这些图当作序列传入。
+        frames = []
+        for w_x, c_dyn in zip(water, city):
+            frame = HeteroData()
+            frame['water'].x = w_x
+            frame['city'].x_dyn = c_dyn
+            for edge_type, edge_index in edges.items():
+                frame[edge_type].edge_index = edge_index
+            frames.append(frame)
+        out = model(frames)  # [水站数, 插值点数, 输出维数]
+        return out[valid, :, target_var_idx].sum(dim=0)
 
-    if plot:
-        explain_vis = result_folder / 'vis'
-        explain_vis.mkdir(exist_ok=True)
-        label = 'Global' if name == 'global' else f"COMID {metadata['water_nm'][name]}"
-        title = f"{metadata['target']} · {label}"
-        explainer.plot_features_importance(results_node, name, feature_names, explain_vis, title=title)
-        if name != 'global':
-            explainer.plot_node_pie(results_node, name, explain_vis, title=title)
-            explainer.plot_node_seq(result_t, name, explain_vis, metadata['dates'], title=title)
+    ig = IntegratedGradients(global_forward)
+    # 统一为 [月份, 输入节点, 特征]，保持蜂群图每个点的颜色与 IG 坐标一一对应。
+    water = dataset.x_water.transpose(0, 1)
+    city = dataset.x_city.transpose(0, 1)
+    water_ig, city_ig, deltas = [], [], []
+    for t in tqdm(range(len(dataset)), desc="全局特征 IG"):
+        inputs = (water[t:t + 1].to(device), city[t:t + 1].to(device))
+        # 零基线对应训练期预处理后的均值。只沿两类节点输入积分，固定图结构。
+        (attr_w, attr_c), delta = ig.attribute(
+            inputs=inputs, baselines=tuple(torch.zeros_like(x) for x in inputs),
+            n_steps=n_steps, method='gausslegendre', internal_batch_size=16,
+            return_convergence_delta=True)
+        water_ig.append(attr_w[0].detach().cpu().numpy())
+        city_ig.append(attr_c[0].detach().cpu().numpy())
+        deltas.append(delta.item())
+
+    if not np.isfinite(deltas).all():
+        raise ValueError("IG 完整性误差出现非有限值，请检查输入与模型权重")
+    print(f"完整性误差绝对值：均值 {np.mean(np.abs(deltas)):.5f}，最大 {np.max(np.abs(deltas)):.5f}")
+    return dict(water_value=water.numpy(), city_value=city.numpy(),
+                water_ig=np.stack(water_ig), city_ig=np.stack(city_ig),
+                convergence_delta=np.asarray(deltas))
 
 
 def main():
-    parser = argparse.ArgumentParser(description="C2WGATModel 测试期 IG 分析")
+    parser = argparse.ArgumentParser(description="C2WGATModel 全局特征排序与 IG 蜂群图")
     parser.add_argument('--target', choices=['TN', 'TN_FLUX'], default=TARGET_VARIABLE)
-    parser.add_argument('--sites', nargs='+', type=int, default=TARGET_SITES,
-                        help='分站点分析的水站下标，从 0 开始，默认全部有效站点')
-    parser.add_argument('--mode', choices=['local', 'global', 'both'], default='local',
-                        help='分站点、全局或两者。全局始终解释所有有效站点输出之和')
     parser.add_argument('--steps', type=int, default=N_STEPS, help='IG 积分步数，默认 %(default)s')
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
-    parser.add_argument('--plot', action='store_true', help='同时保存 PNG 图')
+    parser.add_argument('--linear', action='store_true', help='蜂群图改用线性横轴')
     args = parser.parse_args()
     if args.steps < 1:
         parser.error("--steps 必须为正整数")
@@ -156,42 +166,26 @@ def main():
 
     dataset, water_nm, city_nm, dates, features, static_dim = load_test_data(cfg, stats)
     target_var_idx = stats['target_names'].index(args.target)
-    # 掩码只决定要解释哪些输出，不删除作为输入的低流量节点。
+    # 掩码只作用于输出站点，输入端保留完整河网。
     keep = np.asarray(stats['site_mask'], dtype=bool)
     if args.target in cfg.get('loss_unmask_targets', []):
         keep = np.ones(len(water_nm), dtype=bool)
-    if keep.shape != (len(water_nm),) or not keep.any():
-        raise ValueError("有效站点掩码为空或长度与水站数不匹配")
-    valid_indices = np.flatnonzero(keep).tolist()
-    target_sites = valid_indices if args.sites is None else args.sites
-    if args.mode != 'global':
-        invalid = sorted(set(target_sites) - set(valid_indices))
-        if invalid:
-            parser.error(f"{args.target} 站点下标越界或被低流量掩码排除：{invalid}")
-
+    if keep.shape != (len(water_nm),) or not keep.any() or not dates:
+        raise ValueError("请检查有效站点掩码和测试年份")
+    valid_indices = np.flatnonzero(keep)
     model = load_model(cfg, dataset, static_dim, model_dir, args.device)
-    edge_index_dict = dataset.edge_index_dict
-    result_folder = model_dir / f'IG_explain_{args.target}'
-    result_folder.mkdir(parents=True, exist_ok=True)
     print(f"目标 {args.target} | 测试期 {len(dates)} 个月 | 有效站点 {len(valid_indices)} 个")
+    result = compute_global_ig(model, dataset, valid_indices, target_var_idx, args.steps, args.device)
+
+    result_folder = model_dir / 'global_feature_ig'
+    result_folder.mkdir(parents=True, exist_ok=True)
+    archive = result_folder / f'{args.target}_ig_attributions.npz'
+    np.savez_compressed(archive, **result, target=args.target, dates=dates, n_steps=args.steps,
+                        water_nm=water_nm, city_nm=city_nm, valid_indices=valid_indices,
+                        water_features=features['water'], city_features=features['city_dyn'],
+                        static_dim=static_dim)
+    export_figures(archive, linear=args.linear)
     print(f"结果目录：{result_folder}")
-    metadata = dict(target=args.target, dates=dates, water_nm=water_nm.tolist(),
-                    city_nm=city_nm.tolist(), features=features, static_dim=static_dim,
-                    valid_indices=valid_indices,
-                    target_transform=cfg.get('target_transform'), target_eps=cfg.get('target_eps'))
-
-    ######################### 分站点重要性 #########################
-    if args.mode in ('local', 'both'):
-        for target_idx in target_sites:
-            local_explainer = LocalExplanation(model, dataset, edge_index_dict,
-                                               target_idx, target_var_idx, args.device)
-            save_results(local_explainer, target_idx, metadata, result_folder, args.steps, args.plot)
-
-    ######################### 全局重要性 #########################
-    if args.mode in ('global', 'both'):
-        global_explainer = GlobalExplanation(model, dataset, edge_index_dict,
-                                             target_var_idx, args.device, valid_indices)
-        save_results(global_explainer, 'global', metadata, result_folder, args.steps, args.plot)
 
 
 if __name__ == '__main__':

@@ -1,1 +1,1 @@
-"""C2WGATModel 的积分梯度（IG）解释。"""
+"""C2WGATModel 全局特征归因与可视化。"""
