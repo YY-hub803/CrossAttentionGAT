@@ -20,7 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from configs import ConfigLoader
-from src.explain.ig_results import N_STEPS, RAW, export_global_results, result_dir
+from src.explain.ig_results import N_STEPS, RAW, TIME_RANGES, export_global_results, range_name, result_dir
 from src.models import C2WGATModel
 from src.utils.get_set_loader import HeteroDataset
 from src.utils.load_data import load_siteInfo, load_timeSeries, load_data
@@ -44,22 +44,34 @@ def load_config(target):
     return cfg
 
 
-def load_test_data(cfg, stats):
+def month_indices(dates, stats, time_range):
+    """按配置时间轴选月份，测试集沿用训练时记录的划分。"""
+    label = range_name(time_range)
+    if time_range == 'full':
+        indices = np.arange(len(dates))
+    else:
+        test_years = set(stats['test_years']) - set(stats['val_years'])
+        indices = np.flatnonzero(dates.year.isin(test_years))
+    if not len(indices):
+        raise ValueError(f'{label}没有可解释的月份，请检查时间轴和训练年份')
+    return indices
+
+
+def load_ig_data(cfg, stats, time_range='test'):
     water_nm, city_nm, num_cities, num_water_nodes = load_siteInfo(cfg)
     full_date_range, date_length = load_timeSeries(cfg)
     data = load_data(cfg, full_date_range, date_length, num_cities, num_water_nodes)
     if stats['target_names'] != data['target_names']:
         raise ValueError("训练统计量与当前预测目标不匹配，请检查模型目录")
 
-    # 使用训练时保存的年份、掩码和标准化参数，不重新划分或写入训练数据。
-    test_years = set(stats['test_years']) - set(stats['val_years'])
-    test_idx = np.flatnonzero(full_date_range.year.isin(test_years))
-    dates = full_date_range[test_idx].strftime('%Y-%m').tolist()
+    # 两种范围共用训练期统计量，零基线含义不变。水站、城市和标签取相同月份。
+    idx = month_indices(full_date_range, stats, time_range)
+    dates = full_date_range[idx].strftime('%Y-%m').tolist()
 
     def normalize(x, key):
         mean = torch.as_tensor(stats[key + '_mean'], dtype=x.dtype)
         std = torch.as_tensor(stats[key + '_std'], dtype=x.dtype)
-        return (x[:, test_idx] - mean) / std
+        return (x[:, idx] - mean) / std
 
     # 主模型只读取边索引，交叉注意力中的每条边偏置随模型权重一起恢复。
     dataset = HeteroDataset(
@@ -104,8 +116,8 @@ def resolve_device(device):
     return device
 
 
-def load_experiment(target, device):
-    """统一读取两个解释范围使用的模型、测试月份和有效站点。"""
+def load_experiment(target, device, time_range='test'):
+    """统一读取两个解释范围使用的模型、解释月份和有效站点。"""
     cfg = load_config(target)
     tc = cfg.get('train_config')
     folder = Path(cfg.get('output_dir')) / f"{tc['model']}_H{tc['hidden']}_{tc['tag']}"
@@ -114,15 +126,16 @@ def load_experiment(target, device):
         stats_path = Path(cfg.get('base_dir')) / 'data' / 'dataset' / 'train_stats.json'
     with open(stats_path, encoding='utf-8') as f:
         stats = json.load(f)
-    ds, water, cities, dates, features, static_dim = load_test_data(cfg, stats)
+    ds, water, cities, dates, features, static_dim = load_ig_data(cfg, stats, time_range)
     model = load_model(cfg, ds, static_dim, folder, device)
     keep = np.asarray(stats['site_mask'], dtype=bool)
     if target in cfg.get('loss_unmask_targets', []):
         keep = np.ones(len(water), dtype=bool)
     if keep.shape != (len(water),) or not keep.any() or not dates:
-        raise ValueError('请检查测试年份和站点掩码')
+        raise ValueError('请检查解释月份和站点掩码')
 
-    meta = dict(target=target, channel=stats['target_names'].index(target), dates=dates,
+    print(f"目标 {target} | {range_name(time_range)} {len(dates)} 个月 | 有效站点 {keep.sum()} 个")
+    meta = dict(target=target, channel=stats['target_names'].index(target), dates=dates, time_range=time_range,
                 water_nm=water, city_nm=cities, keep=keep, static_dim=static_dim,
                 water_features=features['water'], city_features=features['city_dyn'])
     return cfg, model, ds, meta
@@ -170,12 +183,11 @@ def compute_global_ig(model, dataset, valid_indices, target_var_idx, n_steps, de
                 convergence_delta=np.asarray(deltas))
 
 
-def run_global(target, archive, steps=N_STEPS, device='auto'):
+def run_global(target, archive, steps=N_STEPS, device='auto', time_range='test'):
     """计算全局 IG 并写入指定 NPZ，绘图和制表独立执行。"""
     device = resolve_device(device)
-    _, model, dataset, meta = load_experiment(target, device)
+    _, model, dataset, meta = load_experiment(target, device, time_range)
     valid_indices = np.flatnonzero(meta['keep'])
-    print(f"目标 {target} | 测试期 {len(meta['dates'])} 个月 | 有效站点 {len(valid_indices)} 个")
     result = compute_global_ig(model, dataset, valid_indices, meta['channel'], steps, device)
     archive = Path(archive)
     archive.parent.mkdir(parents=True, exist_ok=True)
@@ -186,6 +198,7 @@ def run_global(target, archive, steps=N_STEPS, device='auto'):
 def main():
     parser = argparse.ArgumentParser(description="C2WGATModel 全局特征贡献占比与 IG 蜂群叠加图")
     parser.add_argument('--target', choices=['TN', 'TN_FLUX'], default='TN')
+    parser.add_argument('--time-range', choices=TIME_RANGES, default='test', help='test 测试集，full 完整时间序列')
     parser.add_argument('--steps', type=int, default=N_STEPS, help='IG 积分步数，默认 %(default)s')
     parser.add_argument('--device', default='auto')
     parser.add_argument('--linear', action='store_true', help='蜂群图改用线性横轴')
@@ -193,9 +206,9 @@ def main():
     parser.add_argument('--compute-only', action='store_true')
     parser.add_argument('--no-plot', action='store_true')
     args = parser.parse_args()
-    folder = result_dir(args.target, local=False, steps=args.steps)
+    folder = result_dir(args.target, local=False, steps=args.steps, time_range=args.time_range)
     archive = folder / RAW / f'{args.target}_ig_attributions.npz'
-    run_global(args.target, archive, args.steps, args.device)
+    run_global(args.target, archive, args.steps, args.device, time_range=args.time_range)
     if not args.compute_only:
         export_global_results(archive, plot=not args.no_plot, linear=args.linear, lang=args.lang)
 

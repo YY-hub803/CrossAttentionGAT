@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.explain.global_feature_ig import compute_global_ig, load_experiment, resolve_device
-from src.explain.ig_results import N_STEPS, RAW, result_dir
+from src.explain.ig_results import N_STEPS, RAW, TIME_RANGES, result_dir
 from src.explain.local_results import export_results, select_sites
 from src.models.c2w_gat import EDGE_CITY_WATER, EDGE_WATER
 from src.utils.get_set_loader import HeteroDataset
@@ -62,7 +62,7 @@ def split_city_inputs(dataset):
 
 @torch.no_grad()
 def prediction_difference(model, dataset, expanded, channel):
-    """在所有测试月核对原图和拆边图的输出，同时计算原模型的 F(x)-F(0)。"""
+    """在所选月份核对原图和拆边图的输出，同时计算原模型的 F(x)-F(0)。"""
     pred = model(dataset)[:, :, channel]
     torch.testing.assert_close(model(expanded)[:, :, channel], pred, atol=2e-5, rtol=2e-5)
     zero = dataset[0]
@@ -71,8 +71,8 @@ def prediction_difference(model, dataset, expanded, channel):
     return (pred - model([zero])[:, :, channel]).cpu().numpy()
 
 
-def load_run(target, device):
-    cfg, model, ds, meta = load_experiment(target, device)
+def load_run(target, device, time_range='test'):
+    cfg, model, ds, meta = load_experiment(target, device, time_range)
     water = meta['water_nm']
     # 坐标和节点索引按 COMID 匹配，避免依赖地图文件里的行号。
     info = cfg.get('info_config')
@@ -116,10 +116,10 @@ def compute_sites(model, ds, meta, folder, sites, steps, device):
     return [paths[i] for i in sites]
 
 
-def run_local(target, folder, steps=N_STEPS, device='auto', sites=None, comids=None):
+def run_local(target, folder, steps=N_STEPS, device='auto', sites=None, comids=None, time_range='test'):
     """只计算选中的目标站。来源站始终保留完整河网。"""
     device = resolve_device(device)
-    model, ds, meta = load_run(target, device)
+    model, ds, meta = load_run(target, device, time_range)
     selected = select_sites(meta, sites, comids)
     paths = compute_sites(model, ds, meta, Path(folder), selected, steps, device)
     print(f'已完成 {len(paths)} 站，分站点 IG 已保存至 {folder}')
@@ -132,6 +132,7 @@ def main():
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--sites', type=int, nargs='+', help='水站下标，从 0 开始')
     selection.add_argument('--comids', nargs='+', help='waterPoints.csv 中的 COMID')
+    parser.add_argument('--time-range', choices=TIME_RANGES, default='test', help='test 测试集，full 完整时间序列')
     parser.add_argument('--steps', type=int, default=N_STEPS)
     parser.add_argument('--device', default='auto')
     parser.add_argument('--lang', choices=['zh', 'en'], default='zh', help='图中文字，默认中文')
@@ -139,8 +140,9 @@ def main():
     parser.add_argument('--compute-only', action='store_true', help='只保存逐站 NPZ，稍后统一制表和绘图')
     parser.add_argument('--no-plot', action='store_true', help='只导出数据表和 NPZ')
     args = parser.parse_args()
-    folder = result_dir(args.target, local=True, steps=args.steps)
-    paths = run_local(args.target, folder / RAW, args.steps, args.device, args.sites, args.comids)
+    folder = result_dir(args.target, local=True, steps=args.steps, time_range=args.time_range)
+    paths = run_local(args.target, folder / RAW, args.steps, args.device, args.sites, args.comids,
+                      time_range=args.time_range)
     if not args.compute_only:
         export_results(paths, plot=not args.no_plot, lang=args.lang, linear=args.linear)
 

@@ -8,6 +8,7 @@ import pandas as pd
 DEFAULT_ROOT = Path(__file__).resolve().parents[2] / 'OutPut' / 'IG解释'
 N_STEPS = 64
 VARIABLES = {'TN': '浓度', 'TN_FLUX': '通量'}
+TIME_RANGES = {'test': '测试集', 'full': '完整时间序列'}
 RAW = '原始IG结果'
 OVERLAY = '特征贡献叠加图'
 TABLE_DIRS = {
@@ -21,7 +22,13 @@ TABLE_DIRS = {
 }
 
 
-def result_dir(target, *, local, steps=N_STEPS, root=DEFAULT_ROOT):
+def range_name(time_range):
+    if time_range not in TIME_RANGES:
+        raise ValueError(f"未知时间范围 {time_range!r}，请选择 'test' 或 'full'")
+    return TIME_RANGES[time_range]
+
+
+def result_dir(target, *, local, steps=N_STEPS, root=DEFAULT_ROOT, time_range='test'):
     """默认 64 步。试验其他步数时隔离目录，避免覆盖正式结果。"""
     if target not in VARIABLES:
         raise ValueError(f'未知目标变量 {target}，请选择 TN 或 TN_FLUX')
@@ -30,19 +37,44 @@ def result_dir(target, *, local, steps=N_STEPS, root=DEFAULT_ROOT):
     root = Path(root)
     if steps != N_STEPS:
         root = root / f'steps_{steps}'
-    return root / ('分站点解释' if local else '全局解释') / VARIABLES[target]
+    return root / range_name(time_range) / ('分站点解释' if local else '全局解释') / VARIABLES[target]
+
+
+def redraw_dir(folder):
+    """仅当测试集目录还没有原始结果时，允许读取上一版未分时间范围的 NPZ。"""
+    raw = folder / RAW
+    period = folder.parent.parent
+    if period.name == TIME_RANGES['test'] and not raw.exists():
+        old = period.parent / folder.parent.name / folder.name / RAW
+        if old.is_dir():
+            print(f'读取旧版测试集 IG 文件 {old}')
+            return old
+    return raw
+
+
+def archive_range(data):
+    # 旧版只支持测试集，故无 time_range 字段的归档一律按测试集处理。
+    return str(data.get('time_range', 'test'))
 
 
 def archive_dir(path, data, local):
     """新 NPZ 回到同一变量目录，旧版 NPZ 在旁边按解释范围和变量重新分目录。"""
     parent = Path(path).parent
     target, steps = str(data['target']), int(data['n_steps'])
+    time_range = archive_range(data)
+    label = range_name(time_range)
     if parent.name == RAW:
         folder = parent.parent
         if folder.name != VARIABLES[target]:
             raise ValueError(f'{path} 的变量与所在目录不一致，请检查 NPZ')
-        return folder
-    return result_dir(target, local=local, steps=steps, root=parent)
+        period = folder.parent.parent
+        if period.name in TIME_RANGES.values():
+            if period.name != label:
+                raise ValueError(f'{path} 的时间范围为{label}，与所在目录不一致')
+            return folder
+        # 旧目录只读，原始结果和旧版表格均不改动。
+        return period / label / folder.parent.name / folder.name
+    return result_dir(target, local=local, steps=steps, root=parent, time_range=time_range)
 
 
 def save_table(folder, kind, stem, table):
@@ -136,12 +168,16 @@ def export_features(folder, data, ranking, points, plot, lang, linear):
         save_overlay(folder / OVERLAY, target, ranking, points, comid=comid, lang=lang, linear=linear)
 
 
-def export_global_results(archive, plot=True, lang='zh', linear=False):
+def export_global_results(archive, plot=True, lang='zh', linear=False, *, time_range=None, steps=None):
     """只读取 NPZ，支持免加载权重重新导表和绘图。"""
     with np.load(archive, allow_pickle=False) as raw:
         data = dict(raw)
     if 'site' in data:
         raise ValueError('分站点 NPZ 请使用 local_results.py')
+    if time_range is not None and archive_range(data) != time_range:
+        raise ValueError(f'{archive} 与所选时间范围不一致')
+    if steps is not None and int(data['n_steps']) != steps:
+        raise ValueError(f'{archive} 与所选积分步数不一致')
     folder = archive_dir(archive, data, local=False)
     ranking, points = rank_features(data)
     export_features(folder, data, ranking, points, plot, lang, linear)

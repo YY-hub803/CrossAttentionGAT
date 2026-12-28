@@ -4,9 +4,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+import pandas as pd
 import torch
 
-from src.explain.global_feature_ig import compute_global_ig
+from src.explain.global_feature_ig import compute_global_ig, month_indices
 from src.explain.local_ig import compute_sites, independent_groups, source_hops
 from src.explain.local_results import summarize
 from src.models.c2w_gat import C2WGATModel, EDGE_CITY_WATER, EDGE_WATER
@@ -14,6 +15,17 @@ from src.utils.get_set_loader import HeteroDataset
 
 
 class LocalIGTest(unittest.TestCase):
+    def test_month_indices(self):
+        dates = pd.date_range('2000-01-01', '2023-12-01', freq='MS')
+        # 训练时验证年优先，即使被重复列为测试年也必须排除。
+        stats = dict(test_years=[2003, 2005, 2008, 2013, 2018, 2022], val_years=[2005, 2011, 2016])
+        test = month_indices(dates, stats, 'test')
+        self.assertEqual(len(test), 60)
+        self.assertEqual(dates[test].year.unique().tolist(), [2003, 2008, 2013, 2018, 2022])
+        np.testing.assert_array_equal(month_indices(dates, stats, 'full'), np.arange(288))
+        with self.assertRaisesRegex(ValueError, '月份'):
+            month_indices(dates[:12], stats, 'test')
+
     def test_hops(self):
         edges = torch.tensor([[0, 1, 2], [1, 2, 3]])
         hops = source_hops(edges, 4, layers=2)

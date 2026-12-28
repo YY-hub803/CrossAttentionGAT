@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.explain.ig_results import DEFAULT_ROOT, RAW, export_global_results, result_dir
+from src.explain.ig_results import DEFAULT_ROOT, RAW, export_global_results, redraw_dir, result_dir
 from src.explain.local_results import export_results, select_archives
 
 
@@ -14,6 +14,7 @@ from src.explain.local_results import export_results, select_archives
 RUN_GLOBAL = True                 # 全局解释
 RUN_LOCAL = True                  # 分站点解释
 TARGETS = ('TN', 'TN_FLUX')       # 浓度、通量。也可只写 'TN' 或 'TN_FLUX'
+TIME_RANGE = 'test'               # test 仅测试集，full 完整时间序列（训练、验证和测试）
 MODE = 'all'                      # all 计算并导出，compute 只算 IG，redraw 从 NPZ 重新导出
 STEPS = 64                        # IG 积分步数，其他步数另存
 DEVICE = 'auto'                   # auto / cpu / cuda
@@ -35,31 +36,33 @@ def _jobs(local):
         raise ValueError('请指定至少一个目标变量，不要重复')
     if MODE not in ('all', 'compute', 'redraw') or LANG not in ('zh', 'en'):
         raise ValueError('请检查 MODE 和 LANG 设置')
-    return [(target, result_dir(target, local=local, steps=STEPS, root=OUTPUT_ROOT))
+    return [(target, result_dir(target, local=local, steps=STEPS, root=OUTPUT_ROOT, time_range=TIME_RANGE))
             for target in targets]
 
 
 def global_main():
     """全局 IG。始终按训练时的有效站点解释，不受分站点筛选影响。"""
     for target, folder in _jobs(local=False):
-        archive = folder / RAW / f'{target}_ig_attributions.npz'
+        raw = redraw_dir(folder) if MODE == 'redraw' else folder / RAW
+        archive = raw / f'{target}_ig_attributions.npz'
         if MODE != 'redraw':
             from src.explain.global_feature_ig import run_global
-            run_global(target, archive, STEPS, DEVICE)
+            run_global(target, archive, STEPS, DEVICE, time_range=TIME_RANGE)
         if MODE != 'compute':
-            export_global_results(archive, plot=PLOT, lang=LANG, linear=LINEAR)
+            export_global_results(archive, plot=PLOT, lang=LANG, linear=LINEAR,
+                                  time_range=TIME_RANGE, steps=STEPS)
 
 
 def local_main():
     """分站点 IG。每个目标站独立出图，按模型汇总地图和贡献表。"""
     for target, folder in _jobs(local=True):
         if MODE == 'redraw':
-            paths = select_archives(folder / RAW, target, STEPS, SITES, COMIDS)
+            paths = select_archives(redraw_dir(folder), target, STEPS, SITES, COMIDS)
         else:
             from src.explain.local_ig import run_local
-            paths = run_local(target, folder / RAW, STEPS, DEVICE, SITES, COMIDS)
+            paths = run_local(target, folder / RAW, STEPS, DEVICE, SITES, COMIDS, time_range=TIME_RANGE)
         if MODE != 'compute':
-            export_results(paths, plot=PLOT, lang=LANG, linear=LINEAR)
+            export_results(paths, plot=PLOT, lang=LANG, linear=LINEAR, time_range=TIME_RANGE)
 
 
 def main():

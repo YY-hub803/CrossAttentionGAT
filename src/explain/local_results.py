@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.explain.ig_results import RAW, archive_dir, export_features, rank_features, save_table
+from src.explain.ig_results import RAW, archive_dir, archive_range, export_features, rank_features, save_table
 
 
 def select_sites(meta, sites=None, comids=None):
@@ -143,7 +143,7 @@ def summarize(data):
     return tables, points
 
 
-def export_results(paths, plot=True, lang='zh', linear=False):
+def export_results(paths, plot=True, lang='zh', linear=False, *, time_range=None):
     """一次处理一个模型。部分站点另存带 selected 标志的汇总表，防止覆盖全站表。"""
     frames = {}
     first = None
@@ -154,6 +154,10 @@ def export_results(paths, plot=True, lang='zh', linear=False):
         if first is None:
             first = data
             root = archive_dir(path, data, local=True)
+            if time_range is None:
+                time_range = archive_range(data)
+        if archive_range(data) != time_range:
+            raise ValueError(f'{path} 的时间范围与本批次不一致，请分别导出')
         for key in ('target', 'water_nm', 'city_nm', 'dates', 'keep', 'water_features',
                     'city_features', 'n_steps', 'xy'):
             if not np.array_equal(first[key], data[key]):
