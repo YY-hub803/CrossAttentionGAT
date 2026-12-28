@@ -1,18 +1,49 @@
-# C2WGATModel 全局特征贡献分析
+# C2WGATModel 全局与分站点 IG 解释
 
-`global_feature_ig.py` 加载已训练的 TN 或 TN_FLUX 模型，计算积分梯度（IG）。`feature_plots.py` 为每个模型生成一张双横轴叠加图。浅蓝色条形和蜂群点画在同一行、同一个绘图区内。27 个特征按该模型的贡献占比降序排列。
+## 一次运行
 
-## 运行
-
-在项目根目录、已有主模型依赖的环境中执行。两种目标可以单独运行。
+在项目原有训练环境中，打开 [src/explain/main.py](main.py)，调整文件顶部的设置，直接运行这个文件即可。也可以从项目根目录执行以下命令。项目根目录的 `main.py` 仍用于训练和评估。
 
 ```bash
 python -m pip install captum tqdm "matplotlib>=3.6"
-python -m src.explain.global_feature_ig --target TN
-python -m src.explain.global_feature_ig --target TN_FLUX
+python -m src.explain.main
 ```
 
-默认采用 64 步 Gauss–Legendre 积分，有 CUDA 时自动使用 GPU。可用 `--steps 128` 增加积分步数，用 `--device cpu` 指定 CPU。脚本读取模型目录的 `best_state.pt` 和训练统计量，无需重新训练。若 YAML 中的原项目路径不存在，会自动切换到当前仓库根目录。
+默认对 TN 浓度和 TN_FLUX 通量分别执行全局、分站点解释。使用已有 `best_state.pt` 和训练统计量，解释原来的 60 个测试月，无需训练。当前 TN 有 118 个有效目标站，TN_FLUX 有 112 个。每个模型输出一张全局叠加图和每个目标站各一张叠加图。
+
+| main.py 设置 | 默认值 | 调整方法 |
+| --- | --- | --- |
+| `RUN_GLOBAL`、`RUN_LOCAL` | 均为 `True` | 分别调用 `global_main()` 和 `local_main()`，可以单独开启 |
+| `TARGETS` | `('TN', 'TN_FLUX')` | 仅做浓度写 `'TN'`，仅做通量写 `'TN_FLUX'` |
+| `MODE` | `'all'` | `'all'` 重新计算并导出，`'compute'` 只算 NPZ，`'redraw'` 从已有 NPZ 重新制表和绘图 |
+| `STEPS`、`DEVICE` | 64、`'auto'` | Gauss–Legendre 积分步数及设备。自动选择 CUDA 或 CPU，也可直接指定 |
+| `COMIDS`、`SITES` | 均为 `None` | 只筛选分站点的目标站。例如 `COMIDS = ['43093011']` 或 `SITES = [97]`，下标从 0 开始，两项只填一项 |
+| `PLOT` | `True` | 设为 `False` 仍保存绘图数据和其他结果表 |
+| `LANG`、`LINEAR` | `'zh'`、`False` | `'en'` 输出英文图，`True` 使用线性 IG 横轴 |
+| `OUTPUT_ROOT` | 项目根目录下的 `OutPut/IG解释` | 可改成自己的路径。重绘时请使用原计算的输出根目录、步数和站点范围 |
+
+## 结果目录
+
+输出依次按解释范围、目标变量、结果类型分开。例如 `OutPut/IG解释/全局解释/通量/特征重要性排序结果/` 与 `OutPut/IG解释/全局解释/通量/蜂群图结果/`。将“全局解释”换为“分站点解释”、将“通量”换为“浓度”即可找到另一个范围或变量。
+
+| 变量下的子目录 | 全局与分站点共有的文件 |
+| --- | --- |
+| 原始IG结果 | 全局每个模型一个 NPZ，分站点每个模型每站一个 NPZ |
+| 特征重要性排序结果 | 每张图对应一份排序 CSV。分站点另有所有选中目标站的汇总排名表 |
+| 蜂群图结果 | 每张图对应一份长表 CSV，每个点占一行。包含月份、输入类型、节点、特征、标准化的 `feature_value`、有符号 `signed_ig`。分站点另含目标站、来源站、城市入口边编号 |
+| 特征贡献叠加图 | 保留之前的单绘图区，排序条和蜂群点共用一组特征行。PNG 和 PDF 各一份 |
+| 完整性检验结果 | 测试月及 IG 积分误差 |
+
+分站点还有本地与其他站点贡献、分点贡献地图数据、来源站特征贡献、城市入口贡献明细四个子目录。详见 [分站点结果说明](LOCAL_IG.md)。
+
+默认步数为 64。其他步数统一另存到 `OUTPUT_ROOT/steps_步数/` 下的同样目录。例如使用 128 步时，全局浓度结果在 `OutPut/IG解释/steps_128/全局解释/浓度/`。重复运行同一配置会更新同名文件。仅处理部分站点时，汇总文件名带 `_selected`，保留全站汇总表。
+
+## 脚本分工
+
+- `main.py` 管理日常参数和两个独立入口。
+- `global_feature_ig.py` 与 `local_ig.py` 加载模型并计算 IG。
+- `ig_results.py` 统一管理输出目录、特征分组、排名和蜂群点数据。`local_results.py` 负责局部归因分类和站点汇总。
+- `feature_plots.py` 集中保存所有绘图函数，包括两种解释范围的横轴、叠加图样式与图片导出。
 
 ## 特征分组
 
@@ -24,7 +55,7 @@ python -m src.explain.global_feature_ig --target TN_FLUX
 
 静态属性按训练时的 CSV 表头顺序读取。图中保留原始特征名，便于对照数据文件。特征名旁的圆点、方块和三角形分别标记内源水质、外源自然因素和外源人为因素。分组本身不能证明污染来源或因果关系。
 
-## 排序和蜂群图的含义
+## 全局排序和蜂群图的含义
 
 1. **解释目标**　每个月对全部有效输出站点的标准化预测值求和，再对该和计算 IG。TN 取 118 个站点，TN_FLUX 按训练掩码取 112 个站点。输入仍保留完整河网和全部城市。零基线对应训练期预处理后的均值。IG 与模型的标准化对数输出同尺度，不能直接作为浓度或通量。
 2. **顶部横轴和浅蓝条形**　每个特征在所属输入节点和测试月份上计算平均绝对 IG，再除以 27 个特征的平均绝对 IG 之和，换算为百分比。这样不会因为水站比城市多就直接提高水站特征的权重。全局目标中不同输出站点的反向贡献可能抵消。
@@ -32,23 +63,22 @@ python -m src.explain.global_feature_ig --target TN_FLUX
 4. **右侧色标**　点的颜色从蓝到红表示本特征的相对取值从低到高，按该列第 5 至第 95 百分位映射。超出范围使用两端颜色。点的正负方向由横坐标决定。
 5. **坐标刻度**　顶部贡献占比轴线性显示 0 至 16%，底部 IG 轴显示 −5.6 至 5.6。超出范围时坐标自动扩展，保留所有点。底轴默认采用反双曲正弦刻度（`linear_width=0.25`），便于观察零附近的分布，标签仍显示原始 IG 值。加 `--linear` 可以改成线性刻度。贡献值均由 IG 计算。
 
-## 输出与重绘
+## 兼容已有脚本和旧版数据
 
-输出保存在 `OutPut/<模型目录>/global_feature_ig/`。图宽 180 mm，适合双栏通栏排版。下表以 TN 为例，通量模型的文件名前缀为 `TN_FLUX`。
-
-| 文件 | 内容 |
-| --- | --- |
-| `TN_ig_overlay.png` | 贡献占比和有符号 IG 的叠加图，600 dpi |
-| `TN_ig_overlay.pdf` | 条形、坐标轴与中文轮廓为矢量，英文特征名和数字保留为文本，蜂群散点以 600 dpi 栅格化 |
-| `TN_ig_feature_ranking.csv` | 排名、特征名、来源、分组、点数、平均绝对 IG 和贡献占比 |
-| `TN_ig_attributions.npz` | 逐月特征值和有符号 IG，维度依次为月份、输入节点、特征。另含特征名、节点名、测试月份、有效站点下标、积分步数与完整性误差 |
-
-已有 NPZ 时，在项目根目录运行以下命令即可分别重绘两个模型的叠加图和排名表。重绘不加载权重，不重新计算 IG。也可只传一个模型的 NPZ 路径。
+原有命令行入口仍可单独运行。全局和分站点脚本均支持 `--target`、`--steps`、`--device`、`--lang en`、`--linear`、`--no-plot` 和 `--compute-only`。
 
 ```bash
-python -m src.explain.feature_plots OutPut/C2WGATModel_H128_CONC/global_feature_ig/TN_ig_attributions.npz OutPut/C2WGATModel_H64_FLUX/global_feature_ig/TN_FLUX_ig_attributions.npz
+python -m src.explain.global_feature_ig --target TN
+python -m src.explain.local_ig --target TN_FLUX --comids 43093011
 ```
 
-两个入口均支持 `--lang en` 生成英文图（文件名追加 `_en`），支持 `--linear` 使用线性横轴（追加 `_linear`）。默认显示中文，系统没有可用的中文字体时自动切换英文。输出文件以 `_ig_overlay` 命名，之前的 `_ig_summary` 文件保持不变。
+新版计算的结果可直接在统一入口设置 `MODE = 'redraw'` 重绘，不加载权重。旧版 NPZ 也可使用以下命令重绘。脚本会在该 NPZ 的目录下按范围和变量新建结果文件夹，旧文件保留。
+
+```bash
+python -m src.explain.feature_plots OutPut/C2WGATModel_H128_CONC/global_feature_ig/TN_ig_attributions.npz
+python -m src.explain.local_results OutPut/C2WGATModel_H64_FLUX/local_ig
+```
 
 `convergence_delta` 等于当月有符号 IG 总和减去预测差 `F(x) - F(0)`。可结合预测差检查误差大小，并增加积分步数复核排名是否稳定。
+
+可运行 `python -m unittest discover -s src/explain` 检查全局和分站点导出目录、蜂群点与节点对应关系、站点选择以及城市拆分前后的 IG 一致性。

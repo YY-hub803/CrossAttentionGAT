@@ -10,11 +10,47 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.explain.feature_plots import (
-    AVAILABLE, CJK_FONT, INK, make_figure, rank_features, swarm_offsets)
-from matplotlib import patheffects, pyplot as plt
-from matplotlib.text import Text
-from matplotlib.ticker import MaxNLocator
+from src.explain.ig_results import RAW, archive_dir, export_features, rank_features, save_table
+
+
+def select_sites(meta, sites=None, comids=None):
+    """计算与重绘使用同一套目标站下标和掩码。"""
+    if sites is not None and comids is not None:
+        raise ValueError('SITES 和 COMIDS 只能指定一项')
+    valid = np.flatnonzero(meta['keep']).tolist()
+    if comids is not None:
+        lookup = {str(name): i for i, name in enumerate(meta['water_nm'])}
+        names = [str(x) for x in np.atleast_1d(comids)]
+        missing = set(names) - lookup.keys()
+        if missing:
+            raise ValueError(f'找不到 COMID {sorted(missing)}')
+        sites = [lookup[name] for name in names]
+    if sites is None:
+        return valid
+    chosen = np.atleast_1d(sites)
+    if not chosen.size or chosen.ndim != 1 or chosen.dtype.kind not in 'iu':
+        raise ValueError('请提供水站下标或 COMID，全部站点请设置为 None')
+    invalid = set(chosen.tolist()) - set(valid)
+    if invalid:
+        raise ValueError(f"{meta['target']} 站点下标越界或被掩码排除 {sorted(invalid)}")
+    return sorted(set(chosen.tolist()))
+
+
+def select_archives(folder, target, steps, sites=None, comids=None):
+    """根据 NPZ 中的站点顺序选文件。请求全站时检查缺失，避免将部分结果当成全站。"""
+    first = next(folder.glob(f'{target}_*_ig.npz'), None)
+    if first is None:
+        raise FileNotFoundError(f'{folder} 缺少 {target} 的逐站 NPZ，请先计算 IG')
+    with np.load(first, allow_pickle=False) as meta:
+        if str(meta['target']) != target or int(meta['n_steps']) != steps:
+            raise ValueError(f'{first} 与当前变量或积分步数不匹配')
+        ids = meta['water_nm']
+        selected = select_sites(meta, sites, comids)
+    paths = [folder / f'{target}_{ids[i]}_ig.npz' for i in selected]
+    missing = [p.name for p in paths if not p.is_file()]
+    if missing:
+        raise FileNotFoundError(f'缺少 {len(missing)} 个站点的 IG 文件，例如 {missing[0]}，请检查筛选范围')
+    return paths
 
 
 def by_source(data, w, c):
@@ -107,59 +143,8 @@ def summarize(data):
     return tables, points
 
 
-def plot_site(data, ranking, points, folder, lang='zh', linear=False):
-    """复用已确定的全局图样式，按单站 IG 的实际范围调整横轴。"""
-    folder.mkdir(parents=True, exist_ok=True)
-    site = int(data['site'])
-    comid = data['water_nm'][site]
-    target = str(data['target'])
-    name = f'{target}_{comid}_ig_overlay'
-    if lang == 'en':
-        name += '_en'
-    if linear:
-        name += '_linear'
-    zh = lang == 'zh' and CJK_FONT is not None
-    latin = next((f for f in ('Times New Roman', 'Liberation Serif') if f in AVAILABLE), 'DejaVu Serif')
-    with plt.rc_context({'font.family': [latin, CJK_FONT] if zh else [latin],
-                         'font.size': 7.5, 'pdf.fonttype': 42, 'text.color': INK,
-                         'axes.labelcolor': INK, 'axes.labelsize': 9.2, 'axes.linewidth': 0.75,
-                         'axes.edgecolor': INK, 'savefig.facecolor': 'white'}):
-        fig = make_figure(ranking, points, target, linear, lang)
-        try:
-            top, bottom, _ = fig.axes
-            label = '特征贡献占比（%）' if zh else 'Feature contribution (%)'
-            top.set_xlabel(f'COMID {comid}   ·   {label}', labelpad=6)
-            peak = max(float(np.abs(v).max()) for _, v in points.values())
-            limit = peak * 1.09
-            # 局部贡献的量级比全局小。刻度保持真实数值，蜂群只调整纵向密度。
-            if linear:
-                bottom.xaxis.set_major_locator(MaxNLocator(nbins=9, symmetric=True))
-            else:
-                width = 10.0 ** np.floor(np.log10(limit)) / 10
-                bottom.set_xscale('asinh', linear_width=width)
-                positive = width * np.array([1, 3, 10, 30, 100])
-                positive = positive[positive <= limit]
-                ticks = np.r_[-positive[::-1], 0, positive]
-                bottom.set_xticks(ticks, [f'{v:g}'.replace('-', '−') for v in ticks])
-                bottom.minorticks_off()
-            bottom.set_xlim(-limit, limit)
-            transform = bottom.xaxis.get_transform().transform
-            for i, cloud in enumerate(bottom.collections):
-                xy = cloud.get_offsets().copy()
-                xy[:, 1] = i + swarm_offsets(0.5 + 0.5 * transform(xy[:, 0]) / transform(limit))
-                cloud.set_offsets(xy)
-                cloud.set_sizes([5.0 if len(xy) <= 180 else 3.1])
-            fig.savefig(folder / f'{name}.png', dpi=600)
-            for text in fig.findobj(Text):
-                if any('\u4e00' <= c <= '\u9fff' for c in text.get_text()):
-                    text.set_path_effects([patheffects.Normal()])
-            fig.savefig(folder / f'{name}.pdf', dpi=600)
-        finally:
-            plt.close(fig)
-
-
 def export_results(paths, plot=True, lang='zh', linear=False):
-    """一次处理一个模型。部分站点另存子目录，防止覆盖全站表。"""
+    """一次处理一个模型。部分站点另存带 selected 标志的汇总表，防止覆盖全站表。"""
     frames = {}
     first = None
     seen = set()
@@ -168,7 +153,7 @@ def export_results(paths, plot=True, lang='zh', linear=False):
             data = dict(archive)
         if first is None:
             first = data
-            root = Path(path).parent
+            root = archive_dir(path, data, local=True)
         for key in ('target', 'water_nm', 'city_nm', 'dates', 'keep', 'water_features',
                     'city_features', 'n_steps', 'xy'):
             if not np.array_equal(first[key], data[key]):
@@ -180,28 +165,28 @@ def export_results(paths, plot=True, lang='zh', linear=False):
         tables, points = summarize(data)
         for key, table in tables.items():
             frames.setdefault(key, []).append(table)
-        if plot:
-            plot_site(data, tables['feature_ranking'], points, root / 'figures', lang, linear)
+        export_features(root, data, tables['feature_ranking'], points, plot, lang, linear)
     if first is None:
         raise ValueError('没有找到局部 IG 的 NPZ 文件')
-    folder = root / 'tables'
+    stem = str(first['target'])
     if len(seen) != int(first['keep'].sum()):
-        folder = root / 'selected_tables'
-    folder.mkdir(parents=True, exist_ok=True)
+        stem += '_selected'
     for key, tables in frames.items():
         table = pd.concat(tables, ignore_index=True).sort_values('target_idx', kind='stable')
-        table.to_csv(folder / f"{first['target']}_{key}.csv", index=False, encoding='utf-8-sig')
-    print(f'已汇总 {len(seen)} 个目标站，表格目录 {folder}')
+        save_table(root, key, stem, table)
+    print(f'已汇总 {len(seen)} 个目标站，分站点解释结果已保存至 {root}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='按模型从局部 NPZ 重绘或汇总地图表')
-    parser.add_argument('paths', type=Path, nargs='+', help='一个模型的 local_ig 目录或逐站 NPZ 路径')
+    parser.add_argument('paths', type=Path, nargs='+', help='同一模型的变量目录、原始IG结果目录或逐站 NPZ 路径')
     parser.add_argument('--no-plot', action='store_true')
     parser.add_argument('--lang', choices=['zh', 'en'], default='zh')
     parser.add_argument('--linear', action='store_true')
     args = parser.parse_args()
     files = []
     for path in args.paths:
+        if (path / RAW).is_dir():
+            path = path / RAW
         files.extend(sorted(path.glob('*_ig.npz')) if path.is_dir() else [path])
     export_results(files, not args.no_plot, args.lang, args.linear)

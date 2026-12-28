@@ -4,7 +4,7 @@
 
 ## 运行
 
-在项目根目录使用主模型的 Python 环境。脚本直接加载训练好的权重和训练统计量。
+默认直接运行 [src/explain/main.py](main.py)。仅做分站点时将 `RUN_GLOBAL` 设为 `False`，保留 `RUN_LOCAL = True`。目标变量、站点选择及重绘设置见 [统一入口说明](README.md)。也可以在项目根目录沿用旧命令。
 
 ```bash
 python -m pip install captum tqdm "matplotlib>=3.6"
@@ -19,30 +19,30 @@ python -m src.explain.local_ig --target TN --comids 43093011 43090754
 python -m src.explain.local_ig --target TN_FLUX --sites 97 --no-plot
 ```
 
-- TN 结果放在 `OutPut/C2WGATModel_H128_CONC/local_ig/`，TN_FLUX 结果放在 `OutPut/C2WGATModel_H64_FLUX/local_ig/`。全局脚本和全局结果目录保持原样。
-- 默认使用 64 步 Gauss–Legendre 积分，有 CUDA 时自动使用 GPU。可用 `--device cpu` 指定 CPU。选择其他步数时另存到对应子目录，如 `--steps 128` 写入 `steps_128/`。
-- `--compute-only` 只保存逐站 NPZ。`--no-plot` 保存 NPZ 和 CSV。`--lang en` 输出英文图，`--linear` 使用线性 IG 横轴。无可用中文字体时自动使用英文。
-- 输出的 `figures/` 含 180 mm 宽的 600 dpi PNG 和 PDF。全站汇总表在 `tables/`，只处理部分站点时写入 `selected_tables/`。再次运行同一模型、同一步数及站点会更新对应文件。
+- 结果按模型保存到 `OutPut/IG解释/分站点解释/浓度/` 和 `OutPut/IG解释/分站点解释/通量/`。其他步数另存到 `OutPut/IG解释/steps_步数/分站点解释/`。
+- `原始IG结果/` 内是每个站点的 NPZ，`特征贡献叠加图/` 含 180 mm 宽的 600 dpi PNG 和 PDF。每个站点的文件名含模型变量和 COMID。
+- 每个模型的汇总表按下表分目录保存。只处理部分站点时汇总表添加 `_selected` 标志，避免覆盖全站汇总。
 
-已有 NPZ 时，可直接重绘，或只汇总表格。每次传入同一模型的目录或一组 NPZ 文件。下载的结果包解压后也可将命令中的目录替换成存放 NPZ 的目录。
+可传入同一模型的变量目录、原始 IG 目录或多个 NPZ，重绘或仅汇总。
 
 ```bash
-python -m src.explain.local_results OutPut/C2WGATModel_H128_CONC/local_ig/TN_43093011_ig.npz
-python -m src.explain.local_results OutPut/C2WGATModel_H64_FLUX/local_ig --no-plot
+python -m src.explain.local_results OutPut/IG解释/分站点解释/浓度/原始IG结果/TN_43093011_ig.npz
+python -m src.explain.local_results OutPut/IG解释/分站点解释/通量 --no-plot
 ```
 
 ## 从特征追溯到来源站和城市
 
-CSV 为 UTF-8 带 BOM，文件名前缀为 `TN_` 或 `TN_FLUX_`。所有表都有 `target_idx`、`target_comid`、`target_lon` 和 `target_lat`。
+CSV 为 UTF-8 带 BOM，文件名前缀为 `TN_` 或 `TN_FLUX_`。各站汇总表都有 `target_idx`、`target_comid`、`target_lon` 和 `target_lat`。
 
-| 文件后缀 | 每行表示 | 用途 |
-| --- | --- | --- |
-| `feature_ranking.csv` | 一个目标站的一个特征 | 27 个特征的统一排名和占比，与图中顺序一致 |
-| `local_vs_other.csv` | 一个目标站的一类来源 | `local` 为本地，`other` 为其他水站合计，分别统计内源、自然、人为、外源与合计 |
-| `source_map.csv` | 一个目标站和一个来源水站 | 每个目标保留全部 118 个来源站，含本地和不可达站，可直接连接地图 |
-| `source_features.csv` | 一个目标站、一个可达来源站、一个特征 | 筛选 `is_local=True` 可获取本地特征明细，按组或特征汇总可复核地图与排名 |
-| `city_entries.csv` | 一个目标站和一条城市进入水站的边 | 含城市名、城市下标、入口站、边编号、7 项人为特征占比及合计。原始边下标 `edge_row` 从 0 开始，`edge_id` 对应文件中的 EID |
-| `completeness.csv` | 一个目标站的一个测试月 | 相对零基线的预测差、有符号 IG 总和、积分完整性误差 |
+| 变量下的子目录 | 文件后缀 | 每行表示 | 用途 |
+| --- | --- | --- | --- |
+| 蜂群图结果 | `beeswarm.csv` | 一个目标站、月份、输入位置和特征 | 每站独立的蜂群点，含特征值、正负 IG、节点名和来源站，城市点另有入口边编号 |
+| 特征重要性排序结果 | `feature_ranking.csv` | 一个目标站的一个特征 | 27 个特征的统一排名和占比，与图中顺序一致 |
+| 本地与其他站点贡献 | `local_vs_other.csv` | 一个目标站的一类来源 | `local` 为本地，`other` 为其他水站合计，分别统计内源、自然、人为、外源与合计 |
+| 分点贡献地图数据 | `source_map.csv` | 一个目标站和一个来源水站 | 每个目标保留全部 118 个来源站，含本地和不可达站，可直接连接地图 |
+| 来源站特征贡献 | `source_features.csv` | 一个目标站、一个可达来源站、一个特征 | 筛选 `is_local=True` 可获取本地特征明细，按组或特征汇总可复核地图与排名 |
+| 城市入口贡献明细 | `city_entries.csv` | 一个目标站和一条城市进入水站的边 | 含城市名、城市下标、入口站、边编号、7 项人为特征占比及合计。原始边下标 `edge_row` 从 0 开始，`edge_id` 对应文件中的 EID |
+| 完整性检验结果 | `completeness.csv` | 一个目标站的一个测试月 | 相对零基线的预测差、有符号 IG 总和、积分完整性误差 |
 
 **地图用法**　先按 `target_comid` 选一个目标站，再用 `source_lon` 和 `source_lat` 落点，或将 `source_comid` 与水站底图的 COMID 连接。只画其他可达站时选 `is_local=False` 且 `reachable=True`。`hops` 为水站有向边的最短跳数，本地为 0，当前模型三层传播范围外为 −1。不可达站的模型贡献按 0 保留。可达只表示模型结构允许信息到达。
 
@@ -50,15 +50,15 @@ CSV 为 UTF-8 带 BOM，文件名前缀为 `TN_` 或 `TN_FLUX_`。所有表都�
 from pathlib import Path
 import pandas as pd
 
-folder = Path("OutPut/C2WGATModel_H128_CONC/local_ig/tables")
-points = pd.read_csv(folder / "TN_source_map.csv")
+folder = Path("OutPut/IG解释/分站点解释/浓度")
+points = pd.read_csv(folder / "分点贡献地图数据" / "TN_source_map.csv")
 sites = points.loc[points.target_comid == 43093011]
 other = sites.loc[~sites.is_local & sites.reachable]
 cols = ["source_comid", "source_lon", "source_lat", "internal_pct",
         "natural_pct", "human_pct", "external_pct", "total_pct"]
 print(other[cols].sort_values("total_pct", ascending=False))
 
-entries = pd.read_csv(folder / "TN_city_entries.csv")
+entries = pd.read_csv(folder / "城市入口贡献明细" / "TN_city_entries.csv")
 print(entries.loc[(entries.target_comid == 43093011) & (entries.source_comid == 43090754)])
 ```
 

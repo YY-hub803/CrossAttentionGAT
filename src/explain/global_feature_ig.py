@@ -20,15 +20,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from configs import ConfigLoader
-from src.explain.feature_plots import export_figures
+from src.explain.ig_results import N_STEPS, RAW, export_global_results, result_dir
 from src.models import C2WGATModel
 from src.utils.get_set_loader import HeteroDataset
 from src.utils.load_data import load_siteInfo, load_timeSeries, load_data
-
-
-# ==================== 目标变量设置（可在此切换）====================
-TARGET_VARIABLE = 'TN'          # 'TN' 浓度，'TN_FLUX' 通量
-N_STEPS = 64                    # IG 积分步数
 
 
 def load_config(target):
@@ -101,6 +96,38 @@ def load_model(cfg, dataset, static_dim, model_dir, device):
     return model.to(device).eval().requires_grad_(False)
 
 
+def resolve_device(device):
+    if device == 'auto':
+        device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    if torch.device(device).type == 'cpu':
+        torch.set_num_threads(1)
+    return device
+
+
+def load_experiment(target, device):
+    """统一读取两个解释范围使用的模型、测试月份和有效站点。"""
+    cfg = load_config(target)
+    tc = cfg.get('train_config')
+    folder = Path(cfg.get('output_dir')) / f"{tc['model']}_H{tc['hidden']}_{tc['tag']}"
+    stats_path = folder / 'train_stats.json'
+    if not stats_path.exists():
+        stats_path = Path(cfg.get('base_dir')) / 'data' / 'dataset' / 'train_stats.json'
+    with open(stats_path, encoding='utf-8') as f:
+        stats = json.load(f)
+    ds, water, cities, dates, features, static_dim = load_test_data(cfg, stats)
+    model = load_model(cfg, ds, static_dim, folder, device)
+    keep = np.asarray(stats['site_mask'], dtype=bool)
+    if target in cfg.get('loss_unmask_targets', []):
+        keep = np.ones(len(water), dtype=bool)
+    if keep.shape != (len(water),) or not keep.any() or not dates:
+        raise ValueError('请检查测试年份和站点掩码')
+
+    meta = dict(target=target, channel=stats['target_names'].index(target), dates=dates,
+                water_nm=water, city_nm=cities, keep=keep, static_dim=static_dim,
+                water_features=features['water'], city_features=features['city_dyn'])
+    return cfg, model, ds, meta
+
+
 def compute_global_ig(model, dataset, valid_indices, target_var_idx, n_steps, device):
     """逐月解释有效站点预测之和。保留每个输入节点的特征值和有符号 IG。"""
     edges = {k: v.to(device) for k, v in dataset.edge_index_dict.items()}
@@ -143,50 +170,34 @@ def compute_global_ig(model, dataset, valid_indices, target_var_idx, n_steps, de
                 convergence_delta=np.asarray(deltas))
 
 
+def run_global(target, archive, steps=N_STEPS, device='auto'):
+    """计算全局 IG 并写入指定 NPZ，绘图和制表独立执行。"""
+    device = resolve_device(device)
+    _, model, dataset, meta = load_experiment(target, device)
+    valid_indices = np.flatnonzero(meta['keep'])
+    print(f"目标 {target} | 测试期 {len(meta['dates'])} 个月 | 有效站点 {len(valid_indices)} 个")
+    result = compute_global_ig(model, dataset, valid_indices, meta['channel'], steps, device)
+    archive = Path(archive)
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(archive, **result, **meta, n_steps=steps, valid_indices=valid_indices)
+    print(f'全局 IG 已保存至 {archive}')
+
+
 def main():
     parser = argparse.ArgumentParser(description="C2WGATModel 全局特征贡献占比与 IG 蜂群叠加图")
-    parser.add_argument('--target', choices=['TN', 'TN_FLUX'], default=TARGET_VARIABLE)
+    parser.add_argument('--target', choices=['TN', 'TN_FLUX'], default='TN')
     parser.add_argument('--steps', type=int, default=N_STEPS, help='IG 积分步数，默认 %(default)s')
-    parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
+    parser.add_argument('--device', default='auto')
     parser.add_argument('--linear', action='store_true', help='蜂群图改用线性横轴')
     parser.add_argument('--lang', choices=['zh', 'en'], default='zh', help='图中文字，默认中文')
+    parser.add_argument('--compute-only', action='store_true')
+    parser.add_argument('--no-plot', action='store_true')
     args = parser.parse_args()
-    if args.steps < 1:
-        parser.error("--steps 必须为正整数")
-    if args.device == 'cpu':
-        torch.set_num_threads(1)  # 小图逐月反传，减少多线程调度开销
-
-    cfg = load_config(args.target)
-    tc = cfg.get('train_config')
-    model_dir = Path(cfg.get('output_dir')) / f"{tc['model']}_H{tc['hidden']}_{tc['tag']}"
-    stats_path = model_dir / 'train_stats.json'
-    if not stats_path.exists():
-        stats_path = Path(cfg.get('base_dir')) / 'data' / 'dataset' / 'train_stats.json'
-    with open(stats_path, encoding='utf-8') as f:
-        stats = json.load(f)
-
-    dataset, water_nm, city_nm, dates, features, static_dim = load_test_data(cfg, stats)
-    target_var_idx = stats['target_names'].index(args.target)
-    # 掩码只作用于输出站点，输入端保留完整河网。
-    keep = np.asarray(stats['site_mask'], dtype=bool)
-    if args.target in cfg.get('loss_unmask_targets', []):
-        keep = np.ones(len(water_nm), dtype=bool)
-    if keep.shape != (len(water_nm),) or not keep.any() or not dates:
-        raise ValueError("请检查有效站点掩码和测试年份")
-    valid_indices = np.flatnonzero(keep)
-    model = load_model(cfg, dataset, static_dim, model_dir, args.device)
-    print(f"目标 {args.target} | 测试期 {len(dates)} 个月 | 有效站点 {len(valid_indices)} 个")
-    result = compute_global_ig(model, dataset, valid_indices, target_var_idx, args.steps, args.device)
-
-    result_folder = model_dir / 'global_feature_ig'
-    result_folder.mkdir(parents=True, exist_ok=True)
-    archive = result_folder / f'{args.target}_ig_attributions.npz'
-    np.savez_compressed(archive, **result, target=args.target, dates=dates, n_steps=args.steps,
-                        water_nm=water_nm, city_nm=city_nm, valid_indices=valid_indices,
-                        water_features=features['water'], city_features=features['city_dyn'],
-                        static_dim=static_dim)
-    export_figures(archive, linear=args.linear, lang=args.lang)
-    print(f"结果目录：{result_folder}")
+    folder = result_dir(args.target, local=False, steps=args.steps)
+    archive = folder / RAW / f'{args.target}_ig_attributions.npz'
+    run_global(args.target, archive, args.steps, args.device)
+    if not args.compute_only:
+        export_global_results(archive, plot=not args.no_plot, linear=args.linear, lang=args.lang)
 
 
 if __name__ == '__main__':

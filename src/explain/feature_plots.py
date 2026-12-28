@@ -1,12 +1,12 @@
-"""将全局贡献占比与 IG 蜂群图叠加在同一绘图区，可从 NPZ 单独重绘。"""
+"""全局和分站点共用的叠加图。排名、点数据及站点汇总由结果模块生成。"""
 import argparse
+import sys
 from pathlib import Path
 
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 from matplotlib import font_manager, patheffects
 from matplotlib.text import Text
 from matplotlib.colors import LinearSegmentedColormap, Normalize
@@ -14,9 +14,11 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
 
-# 仅按特征分组，水站静态属性和动态气象水文指标合并为自然因素。
-WATER_QUALITY = {'AN', 'DO', 'CODMn', 'EC', 'pH', 'Tur'}
-HYDROMET = {'PET', 'RO'}
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
 GROUPS = {
     '内源': ('内源 · 动态水质', '#345C94', 'o'),
     '自然因素': ('外源 · 自然因素', '#188276', 's'),
@@ -28,46 +30,6 @@ CJK_FONTS = ['Microsoft YaHei', 'SimHei', 'PingFang SC', 'Noto Sans CJK SC', 'No
              'Source Han Sans SC', 'WenQuanYi Zen Hei', 'SimSun']
 AVAILABLE = {f.name for f in font_manager.fontManager.ttflist}
 CJK_FONT = next((font for font in CJK_FONTS if font in AVAILABLE), None)
-
-
-def feature_group(node_type, index, name, static_dim):
-    if node_type == 'city':
-        return '人为因素'
-    if index < static_dim or name in HYDROMET:
-        return '自然因素'
-    if name in WATER_QUALITY:
-        return '内源'
-    raise ValueError(f"新增水站动态特征 {name} 未分组，请在 feature_plots.py 中指定类别")
-
-
-def rank_features(data):
-    """先在该特征所属的输入节点和月份上求平均 |IG|，再对全部特征归一化。"""
-    rows, points = [], {}
-    for node_type in ('water', 'city'):
-        names = data[f'{node_type}_features'].tolist()
-        values = data[f'{node_type}_value']
-        scores = data[f'{node_type}_ig']
-        if values.shape != scores.shape or scores.ndim != 3 or scores.shape[2] != len(names):
-            raise ValueError(f"{node_type} 的特征值、IG 和列名不匹配")
-        if not np.isfinite(scores).all() or not np.isfinite(values).all():
-            raise ValueError(f"{node_type} 含缺失值或无穷值")
-        for i, name in enumerate(names):
-            if name in points:
-                raise ValueError(f"特征名重复：{name}")
-            group = feature_group(node_type, i, name, int(data['static_dim']))
-            x, ig = values[:, :, i].ravel(), scores[:, :, i].ravel()
-            points[name] = (x, ig)
-            rows.append(dict(feature=name, source='内源' if group == '内源' else '外源',
-                             group=group, n_points=len(ig),
-                             mean_abs_ig=np.abs(ig).mean(dtype=np.float64)))
-
-    ranking = pd.DataFrame(rows).sort_values('mean_abs_ig', ascending=False, kind='stable')
-    total = ranking['mean_abs_ig'].sum()
-    if total == 0:
-        raise ValueError("所有 IG 均为 0，无法计算相对贡献占比")
-    ranking['share_pct'] = ranking['mean_abs_ig'] / total * 100
-    ranking.insert(0, 'rank', np.arange(1, len(ranking) + 1))
-    return ranking.reset_index(drop=True), points
 
 
 def swarm_offsets(x):
@@ -104,16 +66,19 @@ def plot_share(ax, ranking, y, zh):
                    color=color, linewidths=0, transform=ax.get_yaxis_transform(), clip_on=False)
 
 
-def plot_swarm(ax, ranking, points, y, linear, zh):
+def plot_swarm(ax, ranking, points, y, linear, zh, local=False):
     """前景层。只沿纵向堆叠，所有点按原始有符号 IG 定位。"""
     max_abs = max(float(np.max(np.abs(ig))) for _, ig in points.values())
-    limit = max(5.6, max_abs * 1.05)
+    limit = max_abs * 1.09 if local else max(5.6, max_abs * 1.05)
     if linear:
-        ax.xaxis.set_major_locator(MaxNLocator(nbins=12, symmetric=True, integer=True))
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=9 if local else 12, symmetric=True, integer=not local))
         xlabel = '有符号 IG 值' if zh else 'Signed IG value'
     else:
-        ax.set_xscale('asinh', linear_width=0.25)
-        ticks = np.array([0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50])
+        # 单站 IG 数值范围较小，按当前站点自适应，刻度仍显示原始 IG 值。
+        width = 10.0 ** np.floor(np.log10(limit)) / 10 if local else 0.25
+        ax.set_xscale('asinh', linear_width=width)
+        ticks = (width * np.array([1, 3, 10, 30, 100]) if local
+                 else np.array([0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50]))
         ticks = ticks[ticks <= limit]
         ticks = np.r_[-ticks[::-1], 0, ticks]
         ax.set_xticks(ticks, [f'{v:g}'.replace('-', '−') for v in ticks])
@@ -137,11 +102,12 @@ def plot_swarm(ax, ranking, points, y, linear, zh):
         if high == low:
             low, high = x.min(), x.max()
         color = Normalize(low, high, clip=True)(x) if high > low else np.full(len(x), 0.5)
-        ax.scatter(ig, i + offsets, c=color, s=1.85, cmap=VALUE_CMAP, vmin=0, vmax=1,
+        size = (5.0 if len(ig) <= 180 else 3.1) if local else 1.85
+        ax.scatter(ig, i + offsets, c=color, s=size, cmap=VALUE_CMAP, vmin=0, vmax=1,
                    alpha=0.70, edgecolors='none', rasterized=True, zorder=2)
 
 
-def make_figure(ranking, points, target, linear=False, lang='zh'):
+def make_figure(ranking, points, target, linear=False, lang='zh', comid=None):
     """同一个绘图区、同一组特征行，各层使用独立横轴。"""
     zh = lang == 'zh' and CJK_FONT is not None
     fig = plt.figure(figsize=(180 / 25.4, (42 + 5.9 * len(ranking)) / 25.4))
@@ -156,7 +122,10 @@ def make_figure(ranking, points, target, linear=False, lang='zh'):
     share_ax.set_axisbelow(True)
     share_ax.grid(axis='y', color='#E2E7EB', linewidth=0.38, linestyle=(0, (2, 2)))
     plot_share(share_ax, ranking, y, zh)
-    plot_swarm(ig_ax, ranking, points, y, linear, zh)
+    if comid is not None:
+        label = '特征贡献占比（%）' if zh else 'Feature contribution (%)'
+        share_ax.set_xlabel(f'COMID {comid}   ·   {label}', labelpad=6)
+    plot_swarm(ig_ax, ranking, points, y, linear, zh, local=comid is not None)
     share_ax.set_ylim(len(y) - 0.20, -0.80)
 
     # 模型名置于特征列上方，色标只表示同一特征内的输入值高低。
@@ -180,18 +149,14 @@ def make_figure(ranking, points, target, linear=False, lang='zh'):
     return fig
 
 
-def export_figures(archive, linear=False, lang='zh'):
-    archive = Path(archive)
-    with np.load(archive, allow_pickle=False) as data:
-        target = str(data['target'])
-        ranking, points = rank_features(data)
-    folder = archive.parent
-    stem = f'{target}_ig_overlay'
+def save_overlay(folder, target, ranking, points, *, comid=None, lang='zh', linear=False):
+    """全局与单站各输出一张叠加图，同时保存为 PNG、PDF。"""
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f'{target}_ig_overlay' if comid is None else f'{target}_{comid}_ig_overlay'
     if lang == 'en':
         stem += '_en'
     if linear:
         stem += '_linear'
-    ranking.to_csv(folder / f'{target}_ig_feature_ranking.csv', index=False, encoding='utf-8-sig')
 
     latin = next((f for f in ('Times New Roman', 'Liberation Serif') if f in AVAILABLE), 'DejaVu Serif')
     fonts = [latin, CJK_FONT] if lang == 'zh' and CJK_FONT else [latin]
@@ -199,7 +164,7 @@ def export_figures(archive, linear=False, lang='zh'):
                          'axes.labelcolor': INK, 'text.color': INK, 'axes.titlecolor': INK,
                          'axes.labelsize': 9.2, 'axes.linewidth': 0.75,
                          'axes.edgecolor': INK, 'savefig.facecolor': 'white'}):
-        fig = make_figure(ranking, points, target, linear, lang)
+        fig = make_figure(ranking, points, target, linear, lang, comid)
         try:
             fig.savefig(folder / f'{stem}.png', dpi=600)
             # 部分 PDF 阅读器不能正确显示嵌入的 CJK 字体集。仅对中文标签转矢量轮廓，
@@ -210,6 +175,12 @@ def export_figures(archive, linear=False, lang='zh'):
             fig.savefig(folder / f'{stem}.pdf', dpi=600)
         finally:
             plt.close(fig)
+
+
+def export_figures(archive, linear=False, lang='zh'):
+    """兼容旧版从全局 NPZ 重绘的调用。"""
+    from src.explain.ig_results import export_global_results
+    export_global_results(archive, linear=linear, lang=lang)
 
 
 if __name__ == '__main__':
